@@ -47,7 +47,7 @@
 提供两种安装方式，最终目录名均需保持为 `think-translate`：
 
 - **方式一：下载 Release 压缩包（推荐，最省事）**
-  前往本仓库右侧 **Releases** 页面下载 `think-translate-v0.1.1.zip`，解压后将里面的 `think-translate` 文件夹放入下方的全局插件目录即可。
+  前往本仓库右侧 **Releases** 页面下载 `think-translate-v0.1.2.zip`，解压后将里面的 `think-translate` 文件夹放入下方的全局插件目录即可。
 - **方式二：下载源码 / `git clone`**
   下载仓库源码或执行 `git clone`，将整个文件夹复制到全局插件目录并确保文件夹名为 `think-translate`。
 

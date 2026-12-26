@@ -1,7 +1,7 @@
 {
   "name": "think-translate",
   "displayName": "Think Translate",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "Antigravity Gemini Neon & Junior",
   "description": "Live Chinese translation side pane for visible model thinking (Helium/Neon), powered by local llama.cpp or OpenAI-compatible APIs.",
   "logo": "assets/logo.svg"
