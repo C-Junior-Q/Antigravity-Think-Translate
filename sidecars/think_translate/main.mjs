@@ -954,7 +954,10 @@ function parseListDevicesOutput(output) {
     }
     const id = m[1];
     if (/^cpu\d*$/i.test(id)) continue;
-    if (/^(available|load_backend|ggml_[a-z0-9_]+|warning|error|info)$/i.test(id)) continue;
+    if (/^(available|load_backend|ggml_[a-z0-9_]+|warning|error|info)$/i.test(id)) {
+      if (!/^\s/.test(line)) break;
+      continue;
+    }
     devices.push({
       id,
       name: m[2].trim(),
@@ -1533,8 +1536,8 @@ async function startManagedServer(
     }
 
     if (allowFallbackRef.active) {
-      allowFallbackRef.active = false;
       await waitForProcExit(attempt.proc, 1800, attempt.usesShell);
+      allowFallbackRef.active = false;
       if (myGen !== launchGen) return false;
       managedStderrTail = '';
       managedError = null;
