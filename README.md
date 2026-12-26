@@ -34,6 +34,9 @@
 
 - **Antigravity 内部日志依赖**：本插件依赖 Antigravity 会话日志 `transcript.jsonl` 中的 `PLANNER_RESPONSE.thinking` 字段。该格式属于客户端内部结构而非公开稳定 API，未来客户端版本升级可能需同步适配。
 - **本地后端推荐**：请前往 **[llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases)** 下载 **`main` 分支最新 Release**（有核显或独显建议下载 `vulkan` 或 `cuda` 构建包）。
+- **推荐轻量模型直链（GGUF，Apache-2.0）**：下载任意 `.gguf` 放入本地模型文件夹即可使用（国内用户推荐 ModelScope 魔搭直链）：
+  - `Qwen3.5-0.8B-UD-Q4_K_XL.gguf`（`0.52 GiB`，极轻极快）：[Hugging Face](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-UD-Q4_K_XL.gguf) ｜ [ModelScope 魔搭](https://modelscope.cn/models/unsloth/Qwen3.5-0.8B-GGUF/resolve/master/Qwen3.5-0.8B-UD-Q4_K_XL.gguf)
+  - `Hy-MT3-1.8B-Q4_K_M.gguf`（`1.26 GiB`，专精翻译、术语保留更准）：[Hugging Face](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf) ｜ [ModelScope 魔搭](https://modelscope.cn/models/Tencent-Hunyuan/Hy-MT3-1.8B-GGUF/resolve/master/Hy-MT3-1.8B-Q4_K_M.gguf)
 - **平台验证状态**：已在 Linux（AMD 核显 Vulkan）与 Windows 10/11（NVIDIA CUDA / Vulkan / 纯 CPU 构建）实机完整验证；macOS 适配逻辑已内置，欢迎反馈实机测试结果。
 
 > **翻译延迟说明（为何有时要等思考生成结束才开始翻译）**
@@ -62,11 +65,11 @@
 
 ## 推荐后端与轻量模型
 
-| 方案 | 体积 | 参考速度（核显 Vulkan） | 特点 |
-| --- | --- | --- | --- |
-| `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` | `0.52 GiB` | `~27 tok/s` | 极轻极快，适合低配笔记本日常实时翻译 |
-| `Hy-MT3-1.8B-Q4_K_M.gguf` | `1.26 GiB` | `~13 tok/s` | 专精翻译模型，原生适配术语保留指令，准确度更高 |
-| 外部 / 云端 API（DeepSeek / Gemini / Ollama / LM Studio） | `0` 本地占用 | 取决于接口 | 无需 `llama.cpp`，填入 OpenAI 兼容 `Base URL` 并探测模型即可 |
+| 方案 | 体积 | 参考速度（核显 Vulkan） | 特点 | 下载链接 |
+| --- | --- | --- | --- | --- |
+| `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` | `0.52 GiB` | `~27 tok/s` | 极轻极快，适合低配笔记本日常实时翻译 | [HF](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-UD-Q4_K_XL.gguf) / [魔搭](https://modelscope.cn/models/unsloth/Qwen3.5-0.8B-GGUF/resolve/master/Qwen3.5-0.8B-UD-Q4_K_XL.gguf) |
+| `Hy-MT3-1.8B-Q4_K_M.gguf` | `1.26 GiB` | `~13 tok/s` | 专精翻译模型，原生适配术语保留指令，准确度更高 | [HF](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf) / [魔搭](https://modelscope.cn/models/Tencent-Hunyuan/Hy-MT3-1.8B-GGUF/resolve/master/Hy-MT3-1.8B-Q4_K_M.gguf) |
+| 外部 / 云端 API（DeepSeek / Gemini / Ollama / LM Studio） | `0` 本地占用 | 取决于接口 | 无需 `llama.cpp`，填入 OpenAI 兼容 `Base URL` 并探测模型即可 | — |
 
 ## 推理加速与默认参数
 
