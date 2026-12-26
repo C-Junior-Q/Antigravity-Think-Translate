@@ -51,8 +51,18 @@
 
 - **方式一：下载 Release 压缩包（推荐，最省事）**
   前往本仓库右侧 **Releases** 页面下载 `think-translate-v0.1.2.zip`，解压后将里面的 `think-translate` 文件夹放入下方的全局插件目录即可。
-- **方式二：下载源码 / `git clone`**
-  下载仓库源码或执行 `git clone`，将整个文件夹复制到全局插件目录并确保文件夹名为 `think-translate`。
+- **方式二：`git clone` 一键安装（后续可直接 `git pull` 更新）**
+  直接克隆到全局插件目录并自动命名为 `think-translate`（无需手动 `mv`）：
+
+  **Linux / macOS**：
+  ```bash
+  mkdir -p ~/.gemini/config/plugins && git clone https://github.com/C-Junior-Q/Antigravity-Think-Translate.git ~/.gemini/config/plugins/think-translate
+  ```
+
+  **Windows（PowerShell）**：
+  ```powershell
+  New-Item -ItemType Directory -Force "$env:USERPROFILE\.gemini\config\plugins" | Out-Null; git clone https://github.com/C-Junior-Q/Antigravity-Think-Translate.git "$env:USERPROFILE\.gemini\config\plugins\think-translate"
+  ```
 
 全局插件目录位置：
 
