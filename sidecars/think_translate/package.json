@@ -1,0 +1,6 @@
+{
+  "name": "think_translate",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Sidecar UI for live thinking translation"
+}
