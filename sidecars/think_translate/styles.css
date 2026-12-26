@@ -1,5 +1,5 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
   --bg: var(--background, #141517);
   --fg: var(--foreground, #e8eaed);
   --card-bg: var(--card, rgba(255, 255, 255, 0.04));
@@ -20,6 +20,7 @@
 }
 
 :root[data-theme="light"] {
+  color-scheme: light;
   --bg: var(--background, #f7f7f8);
   --fg: var(--foreground, #1f2328);
   --card-bg: var(--card, #ffffff);
@@ -610,6 +611,79 @@ html, body {
 .hint-help {
   cursor: help;
   border-bottom: 1px dotted var(--muted-fg);
+}
+
+.default-args-box {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-col);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.default-args-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.default-args-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.default-args-label {
+  font-size: 10.5px;
+  color: var(--muted-fg);
+}
+
+.default-args-code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.default-args-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.default-args-editor textarea {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-col);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+  min-width: 0;
+}
+
+.default-args-editor textarea:focus {
+  border-color: var(--accent);
+}
+
+.default-args-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .glossary-details {

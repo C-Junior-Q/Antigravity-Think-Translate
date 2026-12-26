@@ -104,9 +104,29 @@
           <div class="field">
             <div class="label-row">
               <label for="local-extra-args">自定义启动参数（追加在默认参数后）</label>
-              <span id="local-default-args-tip" class="hint-text hint-help" title="">查看默认参数</span>
+              <button id="btn-toggle-default-args" type="button" class="link-btn" aria-expanded="false" aria-controls="local-default-args-box">查看默认参数</button>
             </div>
             <input id="local-extra-args" type="text" placeholder="可选，例如 --mlock -c 4096" spellcheck="false">
+            <div id="local-default-args-box" class="default-args-box hidden">
+              <div class="default-args-header">
+                <span id="local-default-args-label" class="default-args-label"></span>
+                <div class="default-args-actions">
+                  <button id="btn-edit-default-args" type="button" class="link-btn">修改</button>
+                  <button id="btn-reset-default-args" type="button" class="link-btn">恢复默认</button>
+                </div>
+              </div>
+              <code id="local-default-args-code" class="default-args-code"></code>
+              <div id="local-default-args-editor" class="default-args-editor hidden">
+                <textarea id="input-default-args" rows="3" spellcheck="false"></textarea>
+                <div class="default-args-editor-footer">
+                  <span id="default-args-msg" class="settings-msg"></span>
+                  <div class="settings-btns">
+                    <button id="btn-cancel-default-args" type="button" class="btn btn-ghost btn-sm">取消</button>
+                    <button id="btn-save-default-args" type="button" class="btn btn-primary btn-sm">保存</button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="settings-footer">
             <span id="local-msg" class="settings-msg"></span>

@@ -57,6 +57,7 @@
     localDirty: false,
     apiDirty: false,
     glossaryDirty: false,
+    defaultArgsEditing: false,
     pollTimer: null,
     healthTimer: null,
   };
@@ -307,14 +308,51 @@
     }
   }
 
+  function setDefaultArgsEditing(editing) {
+    state.defaultArgsEditing = Boolean(editing);
+    const editor = $('local-default-args-editor');
+    const codeEl = $('local-default-args-code');
+    const editBtn = $('btn-edit-default-args');
+    const msgEl = $('default-args-msg');
+    if (editor) editor.classList.toggle('hidden', !state.defaultArgsEditing);
+    if (codeEl) codeEl.classList.toggle('hidden', state.defaultArgsEditing);
+    if (editBtn) editBtn.classList.toggle('hidden', state.defaultArgsEditing);
+    if (msgEl) setMsg(msgEl, '');
+  }
+
   function updateDefaultArgsTip() {
-    const tip = $('local-default-args-tip');
+    const btn = $('btn-toggle-default-args');
+    const labelEl = $('local-default-args-label');
+    const codeEl = $('local-default-args-code');
     const previews = state.config?.local?.defaultArgsPreview;
-    if (!tip || !previews) return;
+    if (!previews) return;
     const mode = $('local-accel-mode').value || state.config?.local?.accelMode || 'auto';
-    const flags = previews[mode] || previews.auto || '';
-    const label = mode === 'gpu' ? '强制 GPU' : mode === 'cpu' ? '仅 CPU' : '自动 (GPU 优先)';
-    tip.title = `${label} 默认参数：\n${flags}`;
+    const customMap = state.config?.local?.customDefaultArgs || {};
+    const isCustom = Boolean(customMap[mode]);
+    const suffix = isCustom ? '（已自定义）' : '';
+    let label;
+    let text;
+    if (mode === 'gpu') {
+      label = `强制 GPU 默认参数${suffix}：`;
+      text = previews.gpu || '';
+    } else if (mode === 'cpu') {
+      label = `仅 CPU 默认参数${suffix}：`;
+      text = previews.cpu || '';
+    } else {
+      label = `自动（GPU 优先）默认参数${suffix}：`;
+      if (isCustom) {
+        text = customMap.auto;
+      } else {
+        const lines = [`[全量 GPU] ${previews.auto || ''}`];
+        if (previews.autoFit) {
+          lines.push(`[GPU+CPU 自动适配] ${previews.autoFit}`);
+        }
+        text = lines.join('\n');
+      }
+    }
+    if (labelEl) labelEl.textContent = label;
+    if (codeEl) codeEl.textContent = text;
+    if (btn) btn.title = `${label}\n${text}`;
   }
 
   function syncSettingsFromConfig(cfg) {
@@ -700,8 +738,9 @@
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
         state.etag = '';
-        state.inFlight = true;
-        updateQueueInfo(data.queueSize || 0, true);
+        const active = Boolean(data.inFlight || data.queued > 0 || data.queueSize > 0);
+        state.inFlight = active;
+        updateQueueInfo(data.queueSize || 0, active);
         pollThinking();
       }
     } catch {
@@ -771,7 +810,74 @@
     $(id).addEventListener('input', () => { state.localDirty = true; });
     $(id).addEventListener('change', () => { state.localDirty = true; });
   }
-  $('local-accel-mode').addEventListener('change', updateDefaultArgsTip);
+  $('local-accel-mode').addEventListener('change', () => {
+    setDefaultArgsEditing(false);
+    updateDefaultArgsTip();
+  });
+
+  $('btn-toggle-default-args').addEventListener('click', () => {
+    const box = $('local-default-args-box');
+    const btn = $('btn-toggle-default-args');
+    const willOpen = box.classList.contains('hidden');
+    box.classList.toggle('hidden', !willOpen);
+    btn.setAttribute('aria-expanded', String(willOpen));
+    btn.textContent = willOpen ? '收起默认参数' : '查看默认参数';
+    if (willOpen) {
+      updateDefaultArgsTip();
+    } else {
+      setDefaultArgsEditing(false);
+    }
+  });
+
+  $('btn-edit-default-args').addEventListener('click', () => {
+    const previews = state.config?.local?.defaultArgsPreview || {};
+    const customMap = state.config?.local?.customDefaultArgs || {};
+    const mode = $('local-accel-mode').value || state.config?.local?.accelMode || 'auto';
+    const initial =
+      customMap[mode] ||
+      (mode === 'auto' ? (previews.autoFit || previews.auto) : previews[mode]) ||
+      '';
+    const input = $('input-default-args');
+    input.value = initial;
+    setDefaultArgsEditing(true);
+    input.focus();
+  });
+
+  $('btn-cancel-default-args').addEventListener('click', () => {
+    setDefaultArgsEditing(false);
+  });
+
+  $('btn-save-default-args').addEventListener('click', async () => {
+    const msgEl = $('default-args-msg');
+    const localMsgEl = $('local-msg');
+    const mode = $('local-accel-mode').value || state.config?.local?.accelMode || 'auto';
+    const value = $('input-default-args').value.replace(/[\r\n]+/g, ' ').trim();
+    if (!value) {
+      setMsg(msgEl, '默认参数不能为空（如需恢复请点“恢复默认”）', 'is-err');
+      return;
+    }
+    try {
+      await saveConfig({ local: { customDefaultArgs: { [mode]: value } } });
+      setDefaultArgsEditing(false);
+      updateDefaultArgsTip();
+      setMsg(localMsgEl, '已保存默认参数（重启或切换模型后生效）', 'is-ok');
+    } catch (err) {
+      setMsg(msgEl, String(err?.message || err), 'is-err');
+    }
+  });
+
+  $('btn-reset-default-args').addEventListener('click', async () => {
+    const localMsgEl = $('local-msg');
+    const mode = $('local-accel-mode').value || state.config?.local?.accelMode || 'auto';
+    try {
+      await saveConfig({ local: { resetDefaultArgs: mode } });
+      setDefaultArgsEditing(false);
+      updateDefaultArgsTip();
+      setMsg(localMsgEl, '已恢复默认参数', 'is-ok');
+    } catch (err) {
+      setMsg(localMsgEl, String(err?.message || err), 'is-err');
+    }
+  });
 
   $('btn-pick-llama-dir').addEventListener('click', () => pickLocalFolder('llama'));
   $('btn-pick-models-dir').addEventListener('click', () => pickLocalFolder('models'));

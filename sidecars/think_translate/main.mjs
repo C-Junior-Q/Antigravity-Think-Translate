@@ -13,7 +13,7 @@
  * - Managed local llama-server Start/Stop lifecycle with automatic cleanup on
  *   plugin exit.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -122,6 +122,9 @@ function normalizeDirPath(raw) {
     s = homedir();
   } else if (s.startsWith('~/') || s.startsWith('~\\')) {
     s = join(homedir(), s.slice(2));
+  }
+  if (IS_WIN && /^[A-Za-z]:$/.test(s)) {
+    s = `${s}\\`;
   }
   return resolvePath(s);
 }
@@ -420,7 +423,7 @@ function extractLoopbackPort(apiBase) {
 
 const VALID_ACCEL_MODES = new Set(['auto', 'gpu', 'cpu']);
 const DEVICE_PROBE_TTL_MS = 30_000;
-const DEVICE_PROBE_TIMEOUT_MS = 3_000;
+const DEVICE_PROBE_TIMEOUT_MS = 8_000;
 
 function normalizeAccelMode(raw, legacyGpuAccel) {
   if (typeof raw === 'string' && VALID_ACCEL_MODES.has(raw)) return raw;
@@ -509,6 +512,13 @@ function buildDefaultLlamaArgs(profile) {
       ...shared,
     ];
   }
+  if (profile === 'gpu-fit') {
+    return [
+      '-ngl', 'auto',
+      '--flash-attn', 'auto',
+      ...shared,
+    ];
+  }
   return [
     '--device', 'none',
     '-ngl', '0',
@@ -517,27 +527,72 @@ function buildDefaultLlamaArgs(profile) {
   ];
 }
 
-function defaultArgsPreview() {
+function normalizeCustomDefaultArgs(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const key of ['auto', 'gpu', 'cpu']) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+    const val = raw[key];
+    if (typeof val !== 'string') continue;
+    const parsed = parseExtraArgs(val);
+    if (parsed.ok && parsed.raw) {
+      out[key] = parsed.raw;
+    }
+  }
+  return out;
+}
+
+function resolveDefaultLlamaArgs(profile, customDefaultArgs) {
+  const key = profile === 'gpu' ? 'gpu' : profile === 'cpu' ? 'cpu' : 'auto';
+  const override = customDefaultArgs?.[key];
+  if (typeof override === 'string' && override.trim()) {
+    const parsed = parseExtraArgs(override);
+    if (parsed.ok && parsed.args.length > 0) {
+      return parsed.args;
+    }
+  }
+  return buildDefaultLlamaArgs(profile);
+}
+
+function defaultArgsPreview(customDefaultArgs = {}) {
   return {
-    auto: buildDefaultLlamaArgs('gpu-auto').join(' '),
-    gpu: buildDefaultLlamaArgs('gpu').join(' '),
-    cpu: buildDefaultLlamaArgs('cpu').join(' '),
+    auto: resolveDefaultLlamaArgs('gpu-auto', customDefaultArgs).join(' '),
+    autoFit: resolveDefaultLlamaArgs('gpu-fit', customDefaultArgs).join(' '),
+    gpu: resolveDefaultLlamaArgs('gpu', customDefaultArgs).join(' '),
+    cpu: resolveDefaultLlamaArgs('cpu', customDefaultArgs).join(' '),
   };
 }
 
 function atomicWriteJson(filePath, value, opts = {}) {
   const payload = JSON.stringify(value, null, 2);
   const tmp = `${filePath}.${process.pid}.tmp`;
-  const writeOpts = opts.mode ? { encoding: 'utf-8', mode: opts.mode } : { encoding: 'utf-8' };
+  const writeOpts =
+    !IS_WIN && opts.mode
+      ? { encoding: 'utf-8', mode: opts.mode }
+      : { encoding: 'utf-8' };
   try {
     mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(tmp, payload, writeOpts);
-    try {
-      renameSync(tmp, filePath);
-    } catch {
+    let renamed = false;
+    const maxAttempts = IS_WIN ? 3 : 1;
+    for (let i = 0; i < maxAttempts; i += 1) {
+      try {
+        renameSync(tmp, filePath);
+        renamed = true;
+        break;
+      } catch (err) {
+        const code = err?.code;
+        if (IS_WIN && (code === 'EPERM' || code === 'EBUSY') && i + 1 < maxAttempts) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 35 * (i + 1));
+          continue;
+        }
+        break;
+      }
+    }
+    if (!renamed) {
       writeFileSync(filePath, payload, writeOpts);
       try {
-        unlinkSync(tmp);
+        if (existsSync(tmp)) unlinkSync(tmp);
       } catch {
         // ignore temp cleanup failure
       }
@@ -550,6 +605,11 @@ function atomicWriteJson(filePath, value, opts = {}) {
       }
     }
   } catch (err) {
+    try {
+      if (existsSync(tmp)) unlinkSync(tmp);
+    } catch {
+      // ignore temp cleanup failure
+    }
     console.error(`[think-translate] Failed to write ${filePath}:`, err.message);
   }
 }
@@ -622,6 +682,7 @@ function makeDefaultConfig() {
       autoStart: false,
       accelMode: 'auto',
       extraArgs: '',
+      customDefaultArgs: {},
     },
     api: {
       apiBase: '',
@@ -674,6 +735,7 @@ function loadConfig() {
             typeof raw.local?.extraArgs === 'string'
               ? raw.local.extraArgs.replace(/[\r\n]+/g, ' ').trim()
               : '',
+          customDefaultArgs: normalizeCustomDefaultArgs(raw.local?.customDefaultArgs),
         },
         api: {
           apiBase: normalizeApiBase(raw.api?.apiBase) || '',
@@ -714,6 +776,7 @@ function loadConfig() {
         autoStart: Boolean(raw.autoStartServer),
         accelMode: 'auto',
         extraArgs: '',
+        customDefaultArgs: {},
       },
       api: {
         apiBase: legacyBase,
@@ -765,7 +828,8 @@ function publicConfig(cfg) {
       autoStart: cfg.local.autoStart,
       accelMode: normalizeAccelMode(cfg.local.accelMode),
       extraArgs: cfg.local.extraArgs || '',
-      defaultArgsPreview: defaultArgsPreview(),
+      customDefaultArgs: { ...(cfg.local.customDefaultArgs || {}) },
+      defaultArgsPreview: defaultArgsPreview(cfg.local.customDefaultArgs),
     },
     api: {
       apiBase: cfg.api.apiBase,
@@ -849,6 +913,7 @@ function cacheSet(key, val) {
 // ---------------------------------------------------------------------------
 
 let managedProc = null;
+let managedProcUsesShell = false;
 let managedBinPath = '';
 let managedModelPath = '';
 let managedModelFile = '';
@@ -856,6 +921,7 @@ let managedPort = null;
 let managedAccelMode = 'auto';
 let managedActualBackend = 'cpu';
 let managedExtraArgs = '';
+let managedDefaultArgs = '';
 let managedFallbackNote = '';
 let managedState = 'stopped'; // 'stopped' | 'starting' | 'running' | 'error'
 let managedError = null;
@@ -870,12 +936,25 @@ function parseListDevicesOutput(output) {
   const devices = [];
   const lines = String(output ?? '').split(/\r?\n/);
   const re = /^\s*([A-Za-z0-9_-]+):\s+(.+?)(?:\s+\((\d+)\s*MiB(?:,\s*(\d+)\s*MiB\s+free)?\))?\s*$/;
+  let inDevicesSection = false;
   for (const line of lines) {
+    const trimmed = line.trim();
+    if (!inDevicesSection) {
+      if (/^Available devices:\s*$/i.test(trimmed)) {
+        inDevicesSection = true;
+      }
+      continue;
+    }
+    if (!trimmed) continue;
     const m = line.match(re);
-    if (!m) continue;
+    if (!m) {
+      // Stop if a non-device diagnostic line appears after the device list
+      if (!/^\s/.test(line)) break;
+      continue;
+    }
     const id = m[1];
     if (/^cpu\d*$/i.test(id)) continue;
-    if (/^available$/i.test(id)) continue;
+    if (/^(available|load_backend|ggml_[a-z0-9_]+|warning|error|info)$/i.test(id)) continue;
     devices.push({
       id,
       name: m[2].trim(),
@@ -886,21 +965,69 @@ function parseListDevicesOutput(output) {
   return devices;
 }
 
+function killProcessTreeWinAsync(pid, timeoutMs = 3000) {
+  if (!IS_WIN || !pid) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    let killer;
+    try {
+      killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } catch {
+      clearTimeout(timer);
+      done();
+      return;
+    }
+    killer.once('error', () => {
+      clearTimeout(timer);
+      done();
+    });
+    killer.once('exit', () => {
+      clearTimeout(timer);
+      done();
+    });
+  });
+}
+
+function killProcessTreeWinSync(pid) {
+  if (!IS_WIN || !pid) return false;
+  try {
+    const res = spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: 3000,
+    });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
 async function probeLlamaDevices(binPath) {
   if (!binPath || !existsSync(binPath)) return { ok: false, devices: [] };
   const cached = deviceProbeCache.get(binPath);
   if (cached && Date.now() - cached.at < DEVICE_PROBE_TTL_MS) {
     return cached.result;
   }
+  const useShell = IS_WIN && /\.(cmd|bat)$/i.test(binPath);
   const result = await new Promise((resolve) => {
-    let output = '';
+    const stdoutChunks = [];
+    const stderrChunks = [];
     let settled = false;
     let proc;
     try {
       proc = spawn(binPath, ['--list-devices'], {
         cwd: dirname(binPath),
         windowsHide: true,
-        shell: IS_WIN && /\.(cmd|bat)$/i.test(binPath),
+        shell: useShell,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch {
@@ -911,14 +1038,22 @@ async function probeLlamaDevices(binPath) {
       if (settled) return;
       settled = true;
       try {
-        proc.kill();
+        if (IS_WIN && useShell && proc.pid) {
+          killProcessTreeWinSync(proc.pid);
+        } else {
+          proc.kill();
+        }
       } catch {
         // ignore
       }
       resolve({ ok: false, devices: [] });
     }, DEVICE_PROBE_TIMEOUT_MS);
-    proc.stdout.on('data', (d) => { output += String(d ?? ''); });
-    proc.stderr.on('data', (d) => { output += String(d ?? ''); });
+    proc.stdout.on('data', (d) => {
+      if (d) stdoutChunks.push(Buffer.isBuffer(d) ? d : Buffer.from(String(d)));
+    });
+    proc.stderr.on('data', (d) => {
+      if (d) stderrChunks.push(Buffer.isBuffer(d) ? d : Buffer.from(String(d)));
+    });
     proc.once('error', () => {
       if (settled) return;
       settled = true;
@@ -929,13 +1064,22 @@ async function probeLlamaDevices(binPath) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      const stdout = Buffer.concat(stdoutChunks).toString('utf-8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf-8');
+      const raw = /Available devices:/i.test(stdout)
+        ? stdout
+        : /Available devices:/i.test(stderr)
+          ? stderr
+          : '';
       resolve({
         ok: code === 0,
-        devices: parseListDevicesOutput(output),
+        devices: raw ? parseListDevicesOutput(raw) : [],
       });
     });
   });
-  deviceProbeCache.set(binPath, { at: Date.now(), result });
+  if (result.ok) {
+    deviceProbeCache.set(binPath, { at: Date.now(), result });
+  }
   return result;
 }
 
@@ -996,7 +1140,9 @@ async function waitForHealth(port, procRef) {
 async function stopManagedServer() {
   launchGen += 1;
   const proc = managedProc;
+  const usesShell = managedProcUsesShell;
   managedProc = null;
+  managedProcUsesShell = false;
   managedState = 'stopped';
   managedError = null;
   managedFallbackNote = '';
@@ -1008,46 +1154,10 @@ async function stopManagedServer() {
     managedAccelMode = 'auto';
     managedActualBackend = 'cpu';
     managedExtraArgs = '';
+    managedDefaultArgs = '';
     return { ok: true, state: 'stopped' };
   }
-  await new Promise((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      resolve();
-    };
-    const killTimeout = IS_WIN ? 1500 : 3000;
-    const killTimer = setTimeout(() => {
-      try {
-        if (IS_WIN && proc.pid) {
-          spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
-            windowsHide: true,
-            stdio: 'ignore',
-          });
-        } else {
-          proc.kill('SIGKILL');
-        }
-      } catch {
-        // already exited
-      }
-      finish();
-    }, killTimeout);
-    proc.once('exit', () => {
-      clearTimeout(killTimer);
-      finish();
-    });
-    try {
-      if (IS_WIN) {
-        proc.kill();
-      } else {
-        proc.kill('SIGTERM');
-      }
-    } catch {
-      clearTimeout(killTimer);
-      finish();
-    }
-  });
+  await waitForProcExit(proc, IS_WIN ? 1500 : 3000, usesShell);
   managedBinPath = '';
   managedModelPath = '';
   managedModelFile = '';
@@ -1055,21 +1165,28 @@ async function stopManagedServer() {
   managedAccelMode = 'auto';
   managedActualBackend = 'cpu';
   managedExtraArgs = '';
+  managedDefaultArgs = '';
   return { ok: true, state: 'stopped' };
 }
 
 function killManagedSync() {
   if (!managedProc) return;
+  const proc = managedProc;
+  managedProc = null;
+  managedProcUsesShell = false;
   try {
-    if (IS_WIN) {
-      managedProc.kill();
+    if (IS_WIN && proc.pid) {
+      if (!killProcessTreeWinSync(proc.pid)) {
+        proc.kill();
+      }
+    } else if (IS_WIN) {
+      proc.kill();
     } else {
-      managedProc.kill('SIGTERM');
+      proc.kill('SIGTERM');
     }
   } catch {
     // ignore
   }
-  managedProc = null;
 }
 
 process.on('exit', killManagedSync);
@@ -1081,8 +1198,14 @@ process.on('SIGINT', () => {
   killManagedSync();
   process.exit(0);
 });
+if (IS_WIN) {
+  process.on('SIGBREAK', () => {
+    killManagedSync();
+    process.exit(0);
+  });
+}
 
-function buildFullLlamaArgs({ fullPath, port, modelAlias, profile, extraArgsList }) {
+function buildFullLlamaArgs({ fullPath, port, modelAlias, profile, extraArgsList, customDefaultArgs }) {
   return [
     '-m',
     fullPath,
@@ -1090,17 +1213,19 @@ function buildFullLlamaArgs({ fullPath, port, modelAlias, profile, extraArgsList
     '127.0.0.1',
     '--port',
     String(port),
-    ...buildDefaultLlamaArgs(profile),
+    ...resolveDefaultLlamaArgs(profile, customDefaultArgs),
     '--alias',
     modelAlias,
     ...extraArgsList,
   ];
 }
 
-function killProcSafe(proc) {
+function killProcSafe(proc, usesShell = false) {
   if (!proc || proc.exitCode !== null) return;
   try {
-    if (IS_WIN) {
+    if (IS_WIN && usesShell && proc.pid) {
+      killProcessTreeWinAsync(proc.pid);
+    } else if (IS_WIN) {
       proc.kill();
     } else {
       proc.kill('SIGTERM');
@@ -1110,19 +1235,22 @@ function killProcSafe(proc) {
   }
 }
 
-async function waitForProcExit(proc, timeoutMs = 2000) {
+async function waitForProcExit(proc, timeoutMs = 2000, usesShell = false) {
   if (!proc || proc.exitCode !== null) return;
+  if (IS_WIN && usesShell && proc.pid) {
+    await killProcessTreeWinAsync(proc.pid, Math.max(timeoutMs, 3000));
+    return;
+  }
   await new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    const timer = setTimeout(async () => {
       if (IS_WIN && proc.pid) {
-        try {
-          spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
-            windowsHide: true,
-            stdio: 'ignore',
-          });
-        } catch {
-          // ignore
-        }
+        await killProcessTreeWinAsync(proc.pid, 3000);
       } else {
         try {
           proc.kill('SIGKILL');
@@ -1130,24 +1258,26 @@ async function waitForProcExit(proc, timeoutMs = 2000) {
           // ignore
         }
       }
-      resolve();
+      finish();
     }, timeoutMs);
     proc.once('exit', () => {
       clearTimeout(timer);
-      resolve();
+      finish();
     });
-    killProcSafe(proc);
+    killProcSafe(proc, false);
   });
 }
 
 function spawnManagedAttempt(binPath, args, myGen, allowFallbackRef) {
+  const usesShell = IS_WIN && /\.(cmd|bat)$/i.test(binPath);
   const proc = spawn(binPath, args, {
     cwd: dirname(binPath),
     windowsHide: true,
-    shell: IS_WIN && /\.(cmd|bat)$/i.test(binPath),
+    shell: usesShell,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   managedProc = proc;
+  managedProcUsesShell = usesShell;
   let spawnErr = null;
   let exited = false;
   let exitInfo = '';
@@ -1160,6 +1290,7 @@ function spawnManagedAttempt(binPath, args, myGen, allowFallbackRef) {
     spawnErr = String(err?.message || err);
     if (myGen === launchGen && managedProc === proc && !allowFallbackRef.active) {
       managedProc = null;
+      managedProcUsesShell = false;
       managedState = 'error';
       managedError = spawnErr;
     }
@@ -1175,6 +1306,7 @@ function spawnManagedAttempt(binPath, args, myGen, allowFallbackRef) {
         return;
       }
       managedProc = null;
+      managedProcUsesShell = false;
       if (managedState === 'starting' || managedState === 'running') {
         managedState = 'error';
         managedError = exitInfo;
@@ -1188,11 +1320,13 @@ function spawnManagedAttempt(binPath, args, myGen, allowFallbackRef) {
       managedAccelMode = 'auto';
       managedActualBackend = 'cpu';
       managedExtraArgs = '';
+      managedDefaultArgs = '';
     }
   });
 
   return {
     proc,
+    usesShell,
     getFailure: () => spawnErr || (exited ? exitInfo : null),
   };
 }
@@ -1272,6 +1406,9 @@ async function startManagedServer(
     },
   };
 
+  const activeCustomDefaultArgs = { ...(config.local.customDefaultArgs || {}) };
+  const activeDefaultArgsKey = JSON.stringify(activeCustomDefaultArgs);
+
   if (
     managedProc &&
     managedProc.exitCode === null &&
@@ -1280,6 +1417,7 @@ async function startManagedServer(
     managedPort === port &&
     managedAccelMode === accelMode &&
     managedExtraArgs === parsedExtra.raw &&
+    managedDefaultArgs === activeDefaultArgsKey &&
     (managedState === 'running' || managedState === 'starting')
   ) {
     return {
@@ -1340,14 +1478,20 @@ async function startManagedServer(
         const dFree = d.freeMiB ?? Number.POSITIVE_INFINITY;
         return dFree > aFree ? d : acc;
       }, null);
+      const MIN_HYBRID_GPU_MIB = 512;
       if (best && (best.freeMiB === null || best.freeMiB >= reqMiB)) {
         initialProfile = 'gpu-auto';
         actualBackend = 'gpu';
         allowFallback = true;
+      } else if (best && best.freeMiB >= MIN_HYBRID_GPU_MIB) {
+        initialProfile = 'gpu-fit';
+        actualBackend = 'gpu';
+        allowFallback = true;
+        fallbackNote = `可用显存 ${best.freeMiB} MiB（全量需约 ${reqMiB} MiB），已启用 GPU+CPU 自动适配`;
       } else {
         initialProfile = 'cpu';
         actualBackend = 'cpu';
-        fallbackNote = `可用显存不足（需约 ${reqMiB} MiB），已自动使用 CPU`;
+        fallbackNote = `可用显存过低（仅 ${best?.freeMiB ?? 0} MiB），已自动使用 CPU`;
       }
     }
   }
@@ -1363,6 +1507,7 @@ async function startManagedServer(
   managedAccelMode = accelMode;
   managedActualBackend = actualBackend;
   managedExtraArgs = parsedExtra.raw;
+  managedDefaultArgs = activeDefaultArgsKey;
   managedFallbackNote = fallbackNote;
   managedState = 'starting';
 
@@ -1373,6 +1518,7 @@ async function startManagedServer(
     modelAlias,
     profile: initialProfile,
     extraArgsList: parsedExtra.args,
+    customDefaultArgs: activeCustomDefaultArgs,
   });
   const attempt = spawnManagedAttempt(binInfo.binPath, initialArgs, myGen, allowFallbackRef);
 
@@ -1388,7 +1534,7 @@ async function startManagedServer(
 
     if (allowFallbackRef.active) {
       allowFallbackRef.active = false;
-      await waitForProcExit(attempt.proc, 1800);
+      await waitForProcExit(attempt.proc, 1800, attempt.usesShell);
       if (myGen !== launchGen) return false;
       managedStderrTail = '';
       managedError = null;
@@ -1401,6 +1547,7 @@ async function startManagedServer(
         modelAlias,
         profile: 'cpu',
         extraArgsList: parsedExtra.args,
+        customDefaultArgs: activeCustomDefaultArgs,
       });
       const cpuFallbackRef = { active: false };
       const cpuAttempt = spawnManagedAttempt(binInfo.binPath, cpuArgs, myGen, cpuFallbackRef);
@@ -1416,7 +1563,7 @@ async function startManagedServer(
         managedError =
           cpuAttempt.getFailure() ||
           `GPU 与 CPU 回退启动均失败 (${Math.round(SERVER_START_TIMEOUT_MS / 1000)}s)`;
-        killProcSafe(cpuAttempt.proc);
+        killProcSafe(cpuAttempt.proc, cpuAttempt.usesShell);
       }
       return false;
     }
@@ -1426,7 +1573,7 @@ async function startManagedServer(
       managedError =
         attempt.getFailure() ||
         `等待模型加载超时 (${Math.round(SERVER_START_TIMEOUT_MS / 1000)}s)`;
-      killProcSafe(attempt.proc);
+      killProcSafe(attempt.proc, attempt.usesShell);
     }
     return false;
   })().finally(() => {
@@ -1466,8 +1613,8 @@ function resolvePickerStartDir(raw) {
 
 function runPickerProcess(cmd, args, envExtra = {}) {
   return new Promise((resolve) => {
-    let stdout = '';
-    let stderr = '';
+    const stdoutChunks = [];
+    const stderrChunks = [];
     let settled = false;
     let proc;
     try {
@@ -1493,22 +1640,32 @@ function runPickerProcess(cmd, args, envExtra = {}) {
     }, PICKER_TIMEOUT_MS);
 
     proc.stdout.on('data', (d) => {
-      stdout += String(d ?? '');
+      if (d) stdoutChunks.push(Buffer.isBuffer(d) ? d : Buffer.from(String(d)));
     });
     proc.stderr.on('data', (d) => {
-      stderr += String(d ?? '');
+      if (d) stderrChunks.push(Buffer.isBuffer(d) ? d : Buffer.from(String(d)));
     });
     proc.once('error', (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code: -1, stdout, stderr: String(err?.message || err), enoent: err?.code === 'ENOENT' });
+      resolve({
+        code: -1,
+        stdout: Buffer.concat(stdoutChunks).toString('utf-8'),
+        stderr: String(err?.message || err),
+        enoent: err?.code === 'ENOENT',
+      });
     });
     proc.once('exit', (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code: code ?? -1, stdout, stderr, enoent: false });
+      resolve({
+        code: code ?? -1,
+        stdout: Buffer.concat(stdoutChunks).toString('utf-8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf-8'),
+        enoent: false,
+      });
     });
   });
 }
@@ -1520,22 +1677,40 @@ async function pickFolderNative(title, initialDir) {
   if (IS_WIN) {
     const psScript = [
       'Add-Type -AssemblyName System.Windows.Forms',
-      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName System.Drawing',
+      '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)',
       '$owner = New-Object System.Windows.Forms.Form',
-      '$owner.TopMost = $true',
+      '$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None',
+      '$owner.Opacity = 0',
       '$owner.ShowInTaskbar = $false',
-      '$owner.WindowState = "Minimized"',
+      '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual',
+      '$owner.Location = New-Object System.Drawing.Point(-32000, -32000)',
+      '$owner.Size = New-Object System.Drawing.Size(1, 1)',
+      '$owner.TopMost = $true',
       '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
       '$dlg.Description = $env:THINK_PICK_TITLE',
       '$dlg.ShowNewFolderButton = $false',
       'if ($env:THINK_PICK_INIT -and (Test-Path -LiteralPath $env:THINK_PICK_INIT -PathType Container)) { $dlg.SelectedPath = $env:THINK_PICK_INIT }',
-      '$res = $dlg.ShowDialog($owner)',
-      '$owner.Dispose()',
-      'if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) { [Console]::Out.Write($dlg.SelectedPath) }',
+      'try {',
+      '  $owner.Show()',
+      '  $owner.Activate()',
+      '  $res = $dlg.ShowDialog($owner)',
+      '  if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) { [Console]::Out.Write($dlg.SelectedPath) }',
+      '} finally {',
+      '  $dlg.Dispose()',
+      '  $owner.Dispose()',
+      '}',
     ].join('\n');
     const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
     const envExtra = { THINK_PICK_TITLE: safeTitle, THINK_PICK_INIT: startDir };
-    const tools = ['powershell.exe', 'pwsh.exe'];
+    const sysPs = join(
+      process.env.SystemRoot || 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    );
+    const tools = ['powershell.exe', 'pwsh.exe', sysPs];
     let allEnoent = true;
     for (const exe of tools) {
       const r = await runPickerProcess(
@@ -1681,22 +1856,25 @@ function readThinkingSteps(appData, convId) {
   if (!filePath) return [];
   let st;
   try {
-    st = statSync(filePath);
+    st = statSync(filePath, { bigint: true });
   } catch {
     transcriptCache.delete(filePath);
     return [];
   }
+  const stIno = st.ino;
+  const stSize = Number(st.size);
+  const stMtimeMs = Number(st.mtimeMs);
 
   let entry = transcriptCache.get(filePath);
-  if (entry && entry.ino === st.ino && entry.mtimeMs === st.mtimeMs && entry.size === st.size) {
+  if (entry && entry.ino === stIno && entry.mtimeMs === stMtimeMs && entry.size === stSize) {
     return entry.ephemeral ? entry.steps.concat(entry.ephemeral) : entry.steps;
   }
 
-  if (!entry || entry.ino !== st.ino || st.size < entry.offset) {
-    entry = { ino: st.ino, mtimeMs: 0, size: 0, offset: 0, steps: [], ephemeral: null };
+  if (!entry || entry.ino !== stIno || stSize < entry.offset) {
+    entry = { ino: stIno, mtimeMs: 0, size: 0, offset: 0, steps: [], ephemeral: null };
   }
 
-  const delta = st.size - entry.offset;
+  const delta = stSize - entry.offset;
   let ephemeral = null;
   if (delta > 0) {
     let fd;
@@ -1733,8 +1911,8 @@ function readThinkingSteps(appData, convId) {
     }
   }
 
-  entry.mtimeMs = st.mtimeMs;
-  entry.size = st.size;
+  entry.mtimeMs = stMtimeMs;
+  entry.size = stSize;
   entry.ephemeral = ephemeral;
 
   if (!transcriptCache.has(filePath) && transcriptCache.size > 32) {
@@ -2463,7 +2641,10 @@ app.api(
     const data = parsePayload(raw);
     const next = {
       ...config,
-      local: { ...config.local },
+      local: {
+        ...config.local,
+        customDefaultArgs: { ...(config.local.customDefaultArgs || {}) },
+      },
       api: { ...config.api },
       glossary: [...config.glossary],
     };
@@ -2584,6 +2765,44 @@ app.api(
           );
         }
         next.local.extraArgs = parsed.raw;
+      }
+
+      if (data.local.resetDefaultArgs === true || data.local.resetDefaultArgs === 'all') {
+        next.local.customDefaultArgs = {};
+      } else if (
+        typeof data.local.resetDefaultArgs === 'string' &&
+        VALID_ACCEL_MODES.has(data.local.resetDefaultArgs)
+      ) {
+        delete next.local.customDefaultArgs[data.local.resetDefaultArgs];
+      }
+
+      if (
+        data.local.customDefaultArgs &&
+        typeof data.local.customDefaultArgs === 'object' &&
+        !Array.isArray(data.local.customDefaultArgs)
+      ) {
+        for (const key of ['auto', 'gpu', 'cpu']) {
+          if (!Object.prototype.hasOwnProperty.call(data.local.customDefaultArgs, key)) continue;
+          const rawVal = data.local.customDefaultArgs[key];
+          if (typeof rawVal !== 'string') {
+            return new Response(
+              JSON.stringify({ ok: false, error: '默认参数必须是字符串' }),
+              { status: 400, contentType: 'application/json' },
+            );
+          }
+          const parsed = parseExtraArgs(rawVal);
+          if (!parsed.ok) {
+            return new Response(
+              JSON.stringify({ ok: false, error: parsed.error }),
+              { status: 400, contentType: 'application/json' },
+            );
+          }
+          if (!parsed.raw) {
+            delete next.local.customDefaultArgs[key];
+          } else {
+            next.local.customDefaultArgs[key] = parsed.raw;
+          }
+        }
       }
     }
 
