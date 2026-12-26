@@ -34,7 +34,7 @@
 
 - **Antigravity 内部日志依赖**：本插件依赖 Antigravity 会话日志 `transcript.jsonl` 中的 `PLANNER_RESPONSE.thinking` 字段。该格式属于客户端内部结构而非公开稳定 API，未来客户端版本升级可能需同步适配。
 - **本地后端推荐**：请前往 **[llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases)** 下载 **`main` 分支最新 Release**（有核显或独显建议下载 `vulkan` 或 `cuda` 构建包）。
-- **平台验证状态**：已在 Linux（AMD 核显 Vulkan）实机完整验证；Windows 与 macOS 适配逻辑已内置，欢迎反馈实机测试结果。
+- **平台验证状态**：已在 Linux（AMD 核显 Vulkan）与 Windows 10/11（NVIDIA CUDA / Vulkan / 纯 CPU 构建）实机完整验证；macOS 适配逻辑已内置，欢迎反馈实机测试结果。
 
 > **翻译延迟说明（为何有时要等思考生成结束才开始翻译）**
 > 本插件并非毫秒级同声传译，实际体验是**「按思考步骤触发，触发后译文通过 SSE 逐字流式输出」**，原因如下：
@@ -47,7 +47,7 @@
 提供两种安装方式，最终目录名均需保持为 `think-translate`：
 
 - **方式一：下载 Release 压缩包（推荐，最省事）**
-  前往本仓库右侧 **Releases** 页面下载 `think-translate-v0.1.0.zip`，解压后将里面的 `think-translate` 文件夹放入下方的全局插件目录即可。
+  前往本仓库右侧 **Releases** 页面下载 `think-translate-v0.1.1.zip`，解压后将里面的 `think-translate` 文件夹放入下方的全局插件目录即可。
 - **方式二：下载源码 / `git clone`**
   下载仓库源码或执行 `git clone`，将整个文件夹复制到全局插件目录并确保文件夹名为 `think-translate`。
 
@@ -74,7 +74,7 @@
 
 | 模式 | 默认参数行为（`llama.cpp` 最新 `main` Release） |
 | --- | --- |
-| **自动**（默认） | 探测 GPU 与空闲显存（`free >= 模型体积 × 1.35 + 300 MiB`）。满足则用 `-ngl 99 --flash-attn auto`（兼顾老核显稳定）；否则或启动失败时自动回退至 CPU 参数 |
+| **自动**（默认） | 探测 GPU 与空闲显存：显存充足（`free >= 模型体积 × 1.35 + 300 MiB`）时用全量 GPU（`-ngl 99 --flash-attn auto`）；显存部分可用（`>= 512 MiB`）时用 GPU+CPU 自动适配（`-ngl auto --flash-attn auto`，依赖 `llama.cpp` 默认 `--fit on`）；无 GPU、显存 `< 512 MiB` 或 GPU 启动失败时自动回退至 CPU 参数（`--device none -ngl 0`） |
 | **强制 GPU** | `-ngl 99 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0`（启用 Q8 KV Cache 节省显存） |
 | **仅 CPU** | `--device none -ngl 0 --flash-attn auto`（避免加载 GPU 后端开销） |
 
